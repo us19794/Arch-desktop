@@ -1,0 +1,96 @@
+name: Build Arch Desktop (Linux)
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    steps:
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          sudo docker image prune --all --force || true
+          df -h /
+
+      - name: Checkout Arch Desktop overlay
+        uses: actions/checkout@v5
+        with:
+          path: arch
+
+      - name: Get Zen source
+        run: git clone --depth 1 https://github.com/zen-browser/desktop.git zen
+
+      - name: Apply Arch Desktop changes
+        run: bash arch/apply.sh zen
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+
+      - name: Install JS dependencies
+        working-directory: zen
+        run: npm ci
+
+      - name: Surfer CI setup
+        working-directory: zen
+        run: npm run surfer -- ci --brand release --display-version 1.0.0
+
+      - name: Download Firefox source
+        working-directory: zen
+        run: npm run download
+
+      - name: Install Rust
+        working-directory: zen
+        run: |
+          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain $(sed -n 's/^channel *= *"\(.*\)"/\1/p' rust-toolchain.toml)
+          . "$HOME/.cargo/env"
+          rustup target add x86_64-unknown-linux-gnu
+
+      - name: Import Zen patches and Arch changes
+        working-directory: zen
+        run: |
+          . "$HOME/.cargo/env"
+          npm run import
+
+      - name: Language packs
+        working-directory: zen
+        run: sh scripts/download-language-packs.sh
+
+      - name: Bootstrap
+        working-directory: zen
+        run: |
+          cd engine
+          export SURFER_PLATFORM="linux"
+          ./mach --no-interactive bootstrap --application-choice browser
+
+      - name: Build (no PGO)
+        working-directory: zen
+        env:
+          ZEN_GA_DISABLE_PGO: "1"
+        run: |
+          . "$HOME/.cargo/env"
+          export SURFER_PLATFORM="linux"
+          ulimit -n 4096
+          npm run build
+
+      - name: Package
+        working-directory: zen
+        env:
+          ZEN_GA_DISABLE_PGO: "1"
+        run: |
+          . "$HOME/.cargo/env"
+          export SURFER_PLATFORM="linux"
+          npm run package
+
+      - name: Upload build
+        uses: actions/upload-artifact@v4
+        with:
+          name: arch-desktop-linux-x86_64
+          path: zen/dist/*
+          if-no-files-found: warn
